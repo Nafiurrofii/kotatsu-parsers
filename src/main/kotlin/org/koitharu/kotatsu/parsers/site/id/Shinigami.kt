@@ -63,13 +63,14 @@ internal class Shinigami(context: MangaLoaderContext) :
 		)
 
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		val offset = (page - 1) * pageSize
 		val url = buildString {
 			append("https://")
 			append(apiSuffix)
 			append("/manga/list")
-			append("?page=")
-			append(page.toString())
-			append("&page_size=")
+			append("?offset=")
+			append(offset.coerceAtLeast(0))
+			append("&limit=")
 			append(pageSize)
 
 			append("&sort=")
@@ -216,38 +217,73 @@ internal class Shinigami(context: MangaLoaderContext) :
 	}
 
 	private suspend fun getChapters(mangaId: String): List<MangaChapter> {
-		val url = "https://$apiSuffix/chapter/$mangaId/list?page=1&page_size=9999&sort_by=chapter_number&sort_order=asc"
-		val json = webClient.httpGet(url).parseJson()
-		val data = json.getJSONArray("data")
+		val chapters = ArrayList<MangaChapter>()
+		var cursor: String? = null
+		val seenCursors = HashSet<String>()
 
-		return data.mapJSON { jo ->
-			val chapterId = jo.getString("chapter_id")
-			val title = jo.getStringOrNull("chapter_title")
+		while (true) {
+			val url = buildString {
+				append("https://")
+				append(apiSuffix)
+				append("/chapter/")
+				append(mangaId)
+				append("/list?limit=500&sort_by=chapter_number&sort_order=asc")
+				if (!cursor.isNullOrEmpty()) {
+					append("&cursor=")
+					append(cursor.urlEncoded())
+				}
+			}
+			val json = webClient.httpGet(url).parseJson()
+			val data = json.getJSONArray("data")
+			if (data.length() == 0) {
+				break
+			}
 
-			MangaChapter(
-				id = generateUid(chapterId),
-				title = title,
-				number = jo.getFloatOrDefault("chapter_number", 0f),
-				url = "chapter/detail/$chapterId",
-				scanlator = null,
-				uploadDate = jo.getString("release_date").parseDate(),
-				branch = null,
-				source = source,
-				volume = 0,
+			chapters.addAll(
+				data.mapJSON { jo ->
+					val chapterId = jo.getString("chapter_id")
+					val title = jo.getStringOrNull("chapter_title")
+
+					MangaChapter(
+						id = generateUid(chapterId),
+						title = title,
+						number = jo.getFloatOrDefault("chapter_number", 0f),
+						url = "chapter/detail/$chapterId",
+						scanlator = null,
+						uploadDate = jo.getString("release_date").parseDate(),
+						branch = null,
+						source = source,
+						volume = 0,
+					)
+				},
 			)
+
+			val meta = json.optJSONObject("meta")
+			val hasNext = meta?.optBoolean("has_next", false) ?: false
+			val nextCursor = meta?.getStringOrNull("next_cursor")
+			if (!hasNext || nextCursor.isNullOrEmpty() || !seenCursors.add(nextCursor)) {
+				break
+			}
+			cursor = nextCursor
 		}
+
+		return chapters
 	}
 
 	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
 		val json = webClient.httpGet("https://$apiSuffix/${chapter.url}").parseJson()
 		val data = json.getJSONObject("data")
+		val baseUrl = data.getStringOrNull("base_url")
+			?.takeIf { it.isNotBlank() }
+			?.removeSuffix("/")
+			?: "https://$cdnSuffix"
 		val chapterData = data.getJSONObject("chapter")
 		val basePath = chapterData.getString("path")
 		val datas = chapterData.getJSONArray("data")
 
 		return List(datas.length()) { i ->
 			val imgExt = datas.getString(i)
-			val imageUrl = "https://$cdnSuffix$basePath$imgExt"
+			val imageUrl = "$baseUrl$basePath$imgExt"
 
 			MangaPage(
 				id = generateUid(imageUrl),
@@ -259,7 +295,7 @@ internal class Shinigami(context: MangaLoaderContext) :
 	}
 
 	private suspend fun fetchTags(): Set<MangaTag> {
-		val json = webClient.httpGet("https://$apiSuffix/genre/list").parseJson()
+		val json = webClient.httpGet("https://$apiSuffix/taxonomy/list?type=genre&limit=100").parseJson()
 
 		return json.getJSONArray("data").mapJSONToSet { x ->
 			MangaTag(
