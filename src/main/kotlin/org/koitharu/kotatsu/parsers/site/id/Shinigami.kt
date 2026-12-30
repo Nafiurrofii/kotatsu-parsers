@@ -16,7 +16,7 @@ internal class Shinigami(context: MangaLoaderContext) :
 	PagedMangaParser(context, MangaParserSource.SHINIGAMI, 24) {
 
 	override val configKeyDomain = ConfigKey.Domain("id.shinigami.asia")
-	private val apiSuffix = "api.shngm.io/v1"
+	private val apiSuffix = "api.shinigami.io/v1"
 	private val cdnSuffix = "storage.shngm.id"
 
 	override fun onCreateConfig(keys: MutableCollection<ConfigKey<*>>) {
